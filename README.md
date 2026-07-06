@@ -1,6 +1,4 @@
 [README-3.md](https://github.com/user-attachments/files/29724019/README-3.md)
-# GroundopsAI
-Prevent turnaround delays before they cascade
 # GroundOps AI
 
 **Prevent turnaround delays before they cascade.**
