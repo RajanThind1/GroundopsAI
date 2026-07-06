@@ -1,0 +1,5 @@
+# Netlify configuration — GroundOps AI (Next.js 14, App Router).
+# Netlify auto-detects Next.js and applies its Next runtime; only the build
+# command is needed. Demo mode requires no environment variables.
+[build]
+  command = "npm run build"

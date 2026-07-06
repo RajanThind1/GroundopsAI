@@ -1,0 +1,287 @@
+// GroundOps AI — normalized operational schema (PostgreSQL / Supabase)
+// Demo mode uses an in-memory mirror of this model (src/lib/data). In
+// production, run `prisma migrate dev` then `prisma db seed`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum RoleName {
+  ADMIN
+  OPERATIONS_MANAGER
+  GROUND_SUPERVISOR
+  GROUND_CREW
+  VIEWER
+}
+
+enum FlightStatus {
+  SCHEDULED
+  INBOUND
+  TURNAROUND
+  BOARDING
+  DEPARTED
+  CANCELLED
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETE
+  DELAYED
+  BLOCKED
+  SKIPPED
+}
+
+enum RiskCategory {
+  ON_TRACK
+  ATTENTION
+  HIGH_RISK
+  CRITICAL
+}
+
+enum AlertSeverity {
+  INFO
+  ATTENTION
+  HIGH
+  CRITICAL
+}
+
+model Role {
+  id    String   @id @default(cuid())
+  name  RoleName @unique
+  users User[]
+}
+
+model User {
+  id              String           @id @default(cuid()) // mirrors Supabase auth.users.id
+  email           String           @unique
+  fullName        String
+  roleId          String
+  role            Role             @relation(fields: [roleId], references: [id])
+  crewAssignments CrewAssignment[]
+  supervisorNotes SupervisorNote[]
+  activityLogs    ActivityLog[]
+  notifications   Notification[]
+  supervisedFlights Flight[]       @relation("FlightSupervisor")
+  createdAt       DateTime         @default(now())
+}
+
+model Airline {
+  id       String   @id @default(cuid())
+  iata     String   @unique
+  icao     String   @unique
+  name     String
+  brandHex String
+  flights  Flight[]
+}
+
+model Aircraft {
+  id           String   @id @default(cuid())
+  registration String   @unique
+  typeCode     String // A320, B738, E175, AT76, A220
+  typeName     String
+  seats        Int
+  maintenanceFlag Boolean @default(false)
+  flights      Flight[]
+}
+
+model Gate {
+  id            String         @id @default(cuid())
+  code          String         @unique
+  terminal      String
+  stand         String
+  hasJetBridge  Boolean        @default(true)
+  flights       Flight[]
+  conflictsA    GateConflict[] @relation("ConflictGate")
+}
+
+model GroundCrew {
+  id          String           @id @default(cuid())
+  callsign    String           @unique
+  specialty   String // RAMP, FUEL, CLEAN, CATERING, BAGGAGE, MULTI
+  headcount   Int
+  shiftStart  DateTime
+  shiftEnd    DateTime
+  available   Boolean          @default(true)
+  assignments CrewAssignment[]
+  tasks       TurnaroundTask[]
+}
+
+model CrewAssignment {
+  id        String     @id @default(cuid())
+  crewId    String
+  crew      GroundCrew @relation(fields: [crewId], references: [id])
+  flightId  String
+  flight    Flight     @relation(fields: [flightId], references: [id])
+  userId    String?
+  user      User?      @relation(fields: [userId], references: [id])
+  roleOnRamp String
+  createdAt DateTime   @default(now())
+
+  @@index([flightId])
+}
+
+model Flight {
+  id             String            @id @default(cuid())
+  flightNumber   String
+  airlineId      String
+  airline        Airline           @relation(fields: [airlineId], references: [id])
+  aircraftId     String
+  aircraft       Aircraft          @relation(fields: [aircraftId], references: [id])
+  origin         String
+  destination    String
+  gateId         String?
+  gate           Gate?             @relation(fields: [gateId], references: [id])
+  status         FlightStatus
+  sta            DateTime // scheduled time of arrival
+  eta            DateTime
+  ata            DateTime?
+  std            DateTime // scheduled time of departure
+  estimatedPushback DateTime
+  atd            DateTime?
+  paxTotal       Int
+  paxConnections Int               @default(0)
+  supervisorId   String?
+  supervisor     User?             @relation("FlightSupervisor", fields: [supervisorId], references: [id])
+  riskScore      Int               @default(0)
+  riskCategory   RiskCategory      @default(ON_TRACK)
+  tasks          TurnaroundTask[]
+  riskEvents     RiskEvent[]
+  crewAssignments CrewAssignment[]
+  delayReports   DelayReport[]
+  notes          SupervisorNote[]
+  connections    PassengerConnection[]
+  conflicts      GateConflict[]    @relation("ConflictFlights")
+  createdAt      DateTime          @default(now())
+
+  @@index([status])
+  @@index([gateId])
+}
+
+model TurnaroundTask {
+  id           String           @id @default(cuid())
+  flightId     String
+  flight       Flight           @relation(fields: [flightId], references: [id])
+  taskType     String // MARSHALLING, CHOCKS_ON, ... TAXI
+  status       TaskStatus       @default(PENDING)
+  crewId       String?
+  crew         GroundCrew?      @relation(fields: [crewId], references: [id])
+  targetStart  DateTime
+  targetEnd    DateTime
+  actualStart  DateTime?
+  actualEnd    DateTime?
+  delayMinutes Int              @default(0)
+  completion   Int              @default(0) // 0-100
+  blockingIssue String?
+  note         String?
+  dependsOn    TaskDependency[] @relation("Dependent")
+  dependedBy   TaskDependency[] @relation("Prerequisite")
+
+  @@index([flightId])
+}
+
+model TaskDependency {
+  id             String         @id @default(cuid())
+  taskId         String
+  task           TurnaroundTask @relation("Dependent", fields: [taskId], references: [id])
+  prerequisiteId String
+  prerequisite   TurnaroundTask @relation("Prerequisite", fields: [prerequisiteId], references: [id])
+
+  @@unique([taskId, prerequisiteId])
+}
+
+model RiskEvent {
+  id        String   @id @default(cuid())
+  flightId  String
+  flight    Flight   @relation(fields: [flightId], references: [id])
+  code      String // LATE_ARRIVAL, FUEL_DELAY, CREW_MISSING, ...
+  label     String
+  points    Int
+  detail    String
+  createdAt DateTime @default(now())
+
+  @@index([flightId])
+}
+
+model GateConflict {
+  id               String        @id @default(cuid())
+  gateId           String
+  gate             Gate          @relation("ConflictGate", fields: [gateId], references: [id])
+  flights          Flight[]      @relation("ConflictFlights")
+  overlapMinutes   Int
+  severity         AlertSeverity
+  recommendation   String
+  resolvedAt       DateTime?
+  createdAt        DateTime      @default(now())
+}
+
+model DelayReport {
+  id            String   @id @default(cuid())
+  flightId      String
+  flight        Flight   @relation(fields: [flightId], references: [id])
+  rootCause     String
+  delayMinutes  Int
+  narrative     String
+  createdBy     String
+  createdAt     DateTime @default(now())
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  entity    String // FLIGHT, TASK, GATE, CREW, ALERT
+  entityId  String
+  action    String
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId])
+}
+
+model Notification {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id])
+  severity  AlertSeverity
+  title     String
+  body      String
+  readAt    DateTime?
+  createdAt DateTime      @default(now())
+}
+
+model WeatherEvent {
+  id        String        @id @default(cuid())
+  airport   String
+  kind      String // WIND, LOW_VIS, MARINE_LAYER, TSTORM, DEICE
+  severity  AlertSeverity
+  detail    String
+  startsAt  DateTime
+  endsAt    DateTime
+}
+
+model PassengerConnection {
+  id              String  @id @default(cuid())
+  flightId        String
+  flight          Flight  @relation(fields: [flightId], references: [id])
+  connectingTo    String
+  paxCount        Int
+  minConnectMinutes Int
+  atRisk          Boolean @default(false)
+}
+
+model SupervisorNote {
+  id        String   @id @default(cuid())
+  flightId  String
+  flight    Flight   @relation(fields: [flightId], references: [id])
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id])
+  body      String
+  createdAt DateTime @default(now())
+}
